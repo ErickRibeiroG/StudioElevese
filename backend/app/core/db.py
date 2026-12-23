@@ -2,7 +2,7 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -13,9 +13,12 @@ from sqlalchemy.pool import NullPool
 
 from app.core.config import get_settings
 
-# Código de erro do Postgres para violação de exclusion constraint
-# (no nosso caso: dois agendamentos no mesmo horário).
+# Códigos de erro do Postgres (SQLSTATE).
+# Violação da exclusion constraint: dois agendamentos no mesmo horário.
 EXCLUSION_VIOLATION = "23P01"
+# Deadlock: pode acontecer quando duas marcações conflitantes chegam ao mesmo tempo
+# sem a trava de app.services.booking.lock_schedule().
+DEADLOCK_DETECTED = "40P01"
 
 
 def make_engine(database_url: str, *, null_pool: bool = False) -> AsyncEngine:
@@ -42,10 +45,23 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
-def is_exclusion_violation(exc: IntegrityError) -> bool:
-    """True quando o erro veio da exclusion constraint (horário já ocupado)."""
+def _sqlstate(exc: DBAPIError) -> str | None:
     orig = exc.orig
-    if getattr(orig, "sqlstate", None) == EXCLUSION_VIOLATION:
-        return True
-    cause = getattr(orig, "__cause__", None)
-    return getattr(cause, "sqlstate", None) == EXCLUSION_VIOLATION
+    state = getattr(orig, "sqlstate", None)
+    if state:
+        return state
+    return getattr(getattr(orig, "__cause__", None), "sqlstate", None)
+
+
+def is_exclusion_violation(exc: DBAPIError) -> bool:
+    """True quando o erro veio da exclusion constraint (horário já ocupado)."""
+    return _sqlstate(exc) == EXCLUSION_VIOLATION
+
+
+def is_booking_conflict(exc: DBAPIError) -> bool:
+    """True quando a marcação falhou porque o horário foi ocupado por outra.
+
+    Cobre a exclusion constraint e também o deadlock que o Postgres pode gerar
+    quando duas marcações conflitantes chegam exatamente ao mesmo tempo.
+    """
+    return _sqlstate(exc) in {EXCLUSION_VIOLATION, DEADLOCK_DETECTED}
