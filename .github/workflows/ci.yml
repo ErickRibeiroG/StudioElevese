@@ -1,0 +1,156 @@
+# Roda a cada push e pull request:
+#   1. testes e lint do backend
+#   2. tipos da API, checagem de tipos e build do frontend
+#   3. só na main, se o backend mudou: deploy da API no Cloud Run
+#
+# O site (frontend) não é publicado aqui: o Cloudflare Pages faz isso sozinho a cada push.
+name: CI
+
+on:
+  push:
+  pull_request:
+  # Botão "Run workflow" na aba Actions: roda tudo e força o deploy da API.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Na main, nunca interrompe um deploy pela metade.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  backend:
+    name: Backend (lint e testes)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: elevese
+          POSTGRES_PASSWORD: elevese
+          POSTGRES_DB: elevese_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U elevese -d elevese_test"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql+asyncpg://elevese:elevese@localhost:5432/elevese_test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
+
+  frontend:
+    name: Frontend (contrato da API, tipos e build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+      - name: Exporta o contrato (OpenAPI) da API
+        working-directory: backend
+        run: |
+          uv sync --frozen --no-dev
+          uv run --no-sync python -m scripts.export_openapi > ../frontend/openapi.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - name: Os tipos da API no frontend estão atualizados?
+        working-directory: frontend
+        run: |
+          npm run gen:api -- openapi.json
+          if ! git diff --exit-code src/api/schema.d.ts; then
+            echo "::error::src/api/schema.d.ts está desatualizado. Com a API rodando, rode 'npm run gen:api' em frontend/ e faça commit."
+            exit 1
+          fi
+      - run: npm run build
+        working-directory: frontend
+
+  changes:
+    name: O backend mudou?
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dorny/paths-filter@v4
+        id: filter
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - '.github/workflows/ci.yml'
+
+  deploy-api:
+    name: Deploy da API (Cloud Run)
+    needs: [backend, frontend, changes]
+    # always(): roda mesmo quando o job "changes" foi pulado (no workflow_dispatch).
+    if: >-
+      always() && !cancelled()
+      && needs.backend.result == 'success' && needs.frontend.result == 'success'
+      && github.ref == 'refs/heads/main' && vars.GCP_PROJECT_ID != ''
+      && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # login no Google Cloud sem chave guardada (Workload Identity Federation)
+    env:
+      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+      REGION: southamerica-east1
+      SERVICE: elevese-api
+      IMAGE: southamerica-east1-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/elevese/api:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: github-deploy@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Monta e envia a imagem da API
+        run: |
+          gcloud auth configure-docker "$REGION-docker.pkg.dev" --quiet
+          docker build --target prod -t "$IMAGE" backend
+          docker push "$IMAGE"
+
+      - name: Aplica as migrations no banco de produção (Neon)
+        run: |
+          DATABASE_URL="$(gcloud secrets versions access latest --secret=database-url)"
+          echo "::add-mask::$DATABASE_URL"
+          docker run --rm -e DATABASE_URL="$DATABASE_URL" "$IMAGE" alembic upgrade head
+
+      - name: Publica a nova versão no Cloud Run
+        run: |
+          gcloud run deploy "$SERVICE" \
+            --image "$IMAGE" \
+            --region "$REGION" \
+            --service-account "elevese-api@$PROJECT_ID.iam.gserviceaccount.com" \
+            --allow-unauthenticated \
+            --min-instances 0 \
+            --max-instances 2 \
+            --cpu 1 \
+            --memory 512Mi \
+            --cpu-boost \
+            --set-env-vars ENVIRONMENT=production \
+            --set-secrets DATABASE_URL=database-url:latest,PROXY_SECRET=proxy-secret:latest \
+            --quiet
+          URL="$(gcloud run services describe "$SERVICE" --region "$REGION" --format='value(status.url)')"
+          echo "API publicada em: $URL (use como API_ORIGIN no Cloudflare)" >> "$GITHUB_STEP_SUMMARY"

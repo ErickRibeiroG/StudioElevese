@@ -49,8 +49,12 @@ docker compose exec api python -m ruff check .              # lint do backend
 docker compose exec api alembic revision --autogenerate -m "descrição"   # nova migration
 docker compose exec api alembic upgrade head                # aplica migrations
 docker compose exec web npm run typecheck                   # checagem de tipos do frontend
+docker compose exec web npm run gen:api                     # atualiza os tipos da API no frontend
 docker compose logs -f api                                  # acompanha os logs da API
 ```
+
+> **Mudou uma rota ou um schema da API?** Rode `npm run gen:api` e faça commit de `frontend/src/api/schema.d.ts`.
+> O CI falha se esse arquivo estiver desatualizado. Assim, uma mudança na API que quebre o site aparece antes de ir para o ar.
 
 > **Editor (VS Code):** para o autocompletar funcionar, instale as dependências também no Windows.
 > Rode `uv sync` em `backend/` e `npm install` em `frontend/`. Depois selecione o interpretador `backend/.venv`.
@@ -99,3 +103,7 @@ O teste `test_modelos_e_migrations_em_sincronia` falha se alguém esquecer de ge
   - limite de dias à frente
 - **Datas são gravadas com fuso** (`timestamptz`) e exibidas no fuso do salão (`America/Sao_Paulo`).
 - **Imagem de produção:** `backend/Dockerfile` tem dois alvos. `dev` é usado pelo docker compose; `prod` é a imagem do Cloud Run, que não leva testes nem ferramentas de desenvolvimento.
+
+## Deploy
+
+Site no Cloudflare Pages, API no Google Cloud Run e banco no Neon, todos no plano gratuito. O passo a passo da configuração inicial e o dia a dia estão em [`deploy/README.md`](deploy/README.md).
