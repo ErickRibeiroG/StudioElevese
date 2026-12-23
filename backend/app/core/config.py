@@ -2,7 +2,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # Em produção (Neon) não mantemos conexões ociosas abertas, para o banco poder "dormir".
     db_null_pool: bool = False
 
+    # Segredo que o Cloudflare envia no header X-Proxy-Secret. Quando definido, a API
+    # recusa qualquer requisição sem ele (ou seja, quem tentar acessar o Cloud Run direto).
+    proxy_secret: str | None = None
+
     # Usados pelo seed (scripts/seed.py) para criar o acesso de administradora da dona.
     admin_phone: str | None = None
     admin_name: str = "Dona do estúdio"
@@ -46,6 +50,17 @@ class Settings(BaseSettings):
     @classmethod
     def _normalize_database_url(cls, value: str) -> str:
         return normalize_database_url(value)
+
+    @model_validator(mode="after")
+    def _check_production(self) -> "Settings":
+        """Em produção, falta de configuração impede a API de subir (melhor que subir errada)."""
+        if self.environment != "production":
+            return self
+        if "@localhost" in self.database_url or "@db:" in self.database_url:
+            raise ValueError("Em produção, DATABASE_URL precisa apontar para o banco do Neon.")
+        if not self.proxy_secret or len(self.proxy_secret) < 32:
+            raise ValueError("Em produção, PROXY_SECRET é obrigatório (mínimo de 32 caracteres).")
+        return self
 
 
 @lru_cache

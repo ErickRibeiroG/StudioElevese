@@ -31,7 +31,9 @@ def make_engine(database_url: str, *, null_pool: bool = False) -> AsyncEngine:
 @lru_cache
 def get_engine() -> AsyncEngine:
     settings = get_settings()
-    return make_engine(settings.database_url, null_pool=settings.db_null_pool)
+    # Em produção, sempre sem conexões ociosas: o Neon só "dorme" sem conexões abertas.
+    null_pool = settings.db_null_pool or settings.environment == "production"
+    return make_engine(settings.database_url, null_pool=null_pool)
 
 
 @lru_cache

@@ -8,16 +8,21 @@ para nunca passarem em silêncio.
 import asyncio
 import os
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from app.core.config import normalize_database_url
-from app.core.db import make_engine
+from app.core.config import Settings, normalize_database_url
+from app.core.db import get_session, make_engine
+from app.core.deps import get_now
+from app.main import create_app
 from app.models import Base
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -80,3 +85,25 @@ async def session(
 ) -> AsyncIterator[AsyncSession]:
     async with sessionmaker() as s:
         yield s
+
+
+# "Agora" fixo nos testes da API: sexta-feira, 01/01/2027, 08:00 em São Paulo.
+FIXED_NOW = datetime(2027, 1, 1, 8, 0, tzinfo=ZoneInfo("America/Sao_Paulo"))
+
+
+@pytest.fixture
+async def api(
+    sessionmaker: async_sessionmaker[AsyncSession],
+) -> AsyncIterator[httpx.AsyncClient]:
+    """Cliente HTTP da API usando o banco de teste e o horário FIXED_NOW."""
+    app = create_app(Settings(environment="test"))
+
+    async def test_session() -> AsyncIterator[AsyncSession]:
+        async with sessionmaker() as s:
+            yield s
+
+    app.dependency_overrides[get_session] = test_session
+    app.dependency_overrides[get_now] = lambda: FIXED_NOW
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        yield client
