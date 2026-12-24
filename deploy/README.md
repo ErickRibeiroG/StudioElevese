@@ -29,10 +29,10 @@ navegador ──► Cloudflare Pages ──► Cloud Run ──► Neon
    - **Nome:** `studio-elevese`
    - **Postgres:** 16
    - **Região:** AWS São Paulo (`sa-east-1`)
-3. No painel do projeto, clique em **Connect**.
-   - **Desligue "Connection pooling".** O driver da API (asyncpg) não combina com o pooler do Neon. Como a API não mantém conexões abertas, a conexão direta é suficiente.
-   - Copie a connection string. Ela começa com `postgresql://` e o endereço **não** tem `-pooler`.
-   - Guarde-a só por alguns minutos. Ela vai para o Google Cloud no passo 2 e não deve ficar salva em arquivo nem no Git.
+3. No painel do projeto, clique em **Connect** para ver a connection string. Ela começa com `postgresql://`.
+   - Confira se o endereço tem `sa-east-1` (São Paulo).
+   - Se tiver `-pooler` no endereço, não tem problema: o script do passo 2 remove sozinho. A API usa a conexão direta, porque o driver dela (asyncpg) não combina com o pooler do Neon. Como a API não mantém conexões abertas, a conexão direta é suficiente.
+   - **Não cole a connection string em chats nem salve em arquivo:** ela inclui a senha do banco. Copie só na hora em que o script do passo 2 pedir.
 
 ### 2. API: Google Cloud
 
@@ -68,7 +68,7 @@ navegador ──► Cloudflare Pages ──► Cloud Run ──► Neon
 ### 4. Popular o banco de produção (seed)
 
 Com o Docker aberto, rode na raiz do projeto, trocando os 3 valores:
-- a URL do Neon;
+- a URL do Neon, **sem o `-pooler`** (aqui ninguém remove por você);
 - o telefone da **dona**, que vira a administradora;
 - o nome da dona.
 

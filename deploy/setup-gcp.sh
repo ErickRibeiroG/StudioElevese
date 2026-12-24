@@ -58,6 +58,11 @@ else
   echo "Cole a connection string do Neon e tecle Enter (ela não aparece na tela):"
   read -rs DB_URL
   [[ "$DB_URL" == postgres* ]] || { echo "Isso não parece uma connection string do Neon."; exit 1; }
+  # A API usa a conexão direta: o pooler do Neon não combina com o driver asyncpg.
+  if [[ "$DB_URL" == *-pooler.* ]]; then
+    DB_URL="${DB_URL/-pooler./.}"
+    echo "Removi o '-pooler' do endereço (a API usa a conexão direta)."
+  fi
   printf '%s' "$DB_URL" | gcloud secrets create database-url --data-file=- --replication-policy=automatic
 fi
 if exists gcloud secrets describe proxy-secret; then
